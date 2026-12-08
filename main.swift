@@ -33,8 +33,6 @@ enum Difficulty: Int, CaseIterable {
 
 enum LevelInfo {
     static let names = ["ESMERALDA", "RUFUS", "BLAKE", "BARNABEE", "SAKURA", "BERT"]
-    static let taglines = ["Just warming up", "A clean, steady hitter", "Reads every bounce",
-                           "Lightning quick", "The giant", "You can't see it. It can see you."]
 }
 
 // MARK: - Lifetime stats
@@ -170,7 +168,7 @@ final class Settings {
         Def(key: "powerUps",      name: "Power-ups",                path: \.powerUps,      def: 1,    lo: 0,   hi: 1,     step: 1,   decimals: 0),
         Def(key: "powerInterval", name: "Power-up min interval (s)", path: \.powerInterval, def: 10,  lo: 5,   hi: 60,    step: 5,   decimals: 0),
         Def(key: "powerDuration", name: "Power-up duration (s)",    path: \.powerDuration, def: 10,   lo: 3,   hi: 30,    step: 1,   decimals: 0),
-        Def(key: "forcePower",    name: "Force power-up (testing)",  path: \.forcePower,    def: 0,    lo: 0,   hi: 7,     step: 1,   decimals: 0),
+        Def(key: "forcePower",    name: "Force power-up (testing)",  path: \.forcePower,    def: 0,    lo: 0,   hi: 8,     step: 1,   decimals: 0),
     ]
 
     init() {
@@ -218,8 +216,8 @@ final class Settings {
         let d = Settings.defs[index]
         if d.key == "powerUps" { return self[keyPath: d.path] > 0.5 ? "on" : "off" }
         if d.key == "forcePower" {
-            let names = ["random", "bigger", "opponent smaller", "faster", "opponent slower", "hit power", "opponent no jump", "opponent ice"]
-            return names[min(max(Int(self[keyPath: d.path]), 0), 7)]
+            let names = ["random", "bigger", "opponent smaller", "faster", "opponent slower", "hit power", "opponent no jump", "opponent ice", "double jump"]
+            return names[min(max(Int(self[keyPath: d.path]), 0), 8)]
         }
         return String(format: "%.\(d.decimals)f", Double(self[keyPath: d.path]))
     }
@@ -304,7 +302,7 @@ func advanceBall(_ b: inout Ball, _ dt: CGFloat) -> Bool {
     return hitNet
 }
 
-enum PowerUp: CaseIterable { case grow, shrinkOpp, fast, slowOpp, power, noJumpOpp, iceOpp }
+enum PowerUp: CaseIterable { case grow, shrinkOpp, fast, slowOpp, power, noJumpOpp, iceOpp, doubleJump }
 
 struct Flask { var x: CGFloat; var y: CGFloat; var life: CGFloat }
 
@@ -316,12 +314,14 @@ struct Effects {
     var power: CGFloat = 0
     var noJump: CGFloat = 0
     var ice: CGFloat = 0
+    var doubleJump: CGFloat = 0
 }
 
 struct Drop {
     var x: CGFloat, y: CGFloat, vx: CGFloat, vy: CGFloat
     var life: CGFloat, maxLife: CGFloat, r: CGFloat
     var owner: Int
+    var front = false                      // drawn in front of the slimes (dripping effect)
 }
 
 struct Spark {
@@ -369,6 +369,8 @@ final class Game {
     var banner = ""
     var bannerTimer: CGFloat = 0
     var powerHit = false
+    var prevJump = [false, false]         // jump key state last step (for the double-jump key press)
+    var usedAirJump = [false, false]      // double jump already spent in this airtime
     var powerBag: [PowerUp] = []          // shuffled bag: every power-up appears once per cycle
 
     // Visual-only animation state
@@ -591,7 +593,17 @@ final class Game {
         // Vertical
         let wasAirborne = s.y > 0
         var tookOff = false
-        if s.y <= 0 && inp.jump && fx[i].noJump <= 0 { s.vy = cfg.jumpV; tookOff = true }
+        if s.y <= 0 && inp.jump && fx[i].noJump <= 0 {
+            s.vy = cfg.jumpV
+            tookOff = true
+            usedAirJump[i] = false
+        } else if s.y > 0 && inp.jump && !prevJump[i] && !usedAirJump[i]
+                    && fx[i].doubleJump > 0 && fx[i].noJump <= 0 {      // double jump: a fresh key press in mid-air
+            s.vy = cfg.jumpV
+            tookOff = true
+            usedAirJump[i] = true
+        }
+        prevJump[i] = inp.jump
         // Variable jump height: while rising, letting go of the jump key makes gravity pull harder, so a tap
         // gives a small hop and holding gives the full jump. (The CPU always takes full jumps.)
         var g = cfg.gravitySlime
@@ -602,6 +614,7 @@ final class Game {
         if s.y <= 0 {
             if wasAirborne { impact = -s.vy }
             s.y = 0; s.vy = 0
+            usedAirJump[i] = false
         }
         slimes[i] = s
         if tookOff {                                  // stretch tall & thin for a split second
@@ -815,6 +828,19 @@ final class Game {
             sqv[i] += a * dt
             sq[i] += sqv[i] * dt
 
+            if fx[i].doubleJump > 0 && CGFloat.random(in: 0...1) < dt * 10 {     // constantly dripping slime
+                let s = slimes[i]
+                let R = radius(i)
+                let rim = CGFloat.random(in: 0...1) < 0.7
+                let side: CGFloat = Bool.random() ? 1 : -1
+                let dx = rim ? side * R * CGFloat.random(in: 0.75...1.0) : CGFloat.random(in: -0.8...0.8) * R
+                let ySurf = sqrt(max(0, R * R - dx * dx))
+                let life = CGFloat.random(in: 0.7...1.3)
+                drops.append(Drop(x: s.x + dx, y: s.y + ySurf * 0.92, vx: dx / R * 12,
+                                  vy: -CGFloat.random(in: 5...50), life: life, maxLife: life,
+                                  r: CGFloat.random(in: 2.5...4.2), owner: i, front: true))
+            }
+
             if fx[i].fast > 0 && CGFloat.random(in: 0...1) < dt * 45 {       // light smoke off a sped-up slime
                 let s = slimes[i]
                 let R = radius(i)
@@ -935,6 +961,7 @@ final class Game {
             fx[i].power = max(0, fx[i].power - dt)
             fx[i].noJump = max(0, fx[i].noJump - dt)
             fx[i].ice = max(0, fx[i].ice - dt)
+            fx[i].doubleJump = max(0, fx[i].doubleJump - dt)
         }
         if bannerTimer > 0 { bannerTimer -= dt }
         if popupTimer > 0 { popupTimer -= dt }
@@ -982,6 +1009,7 @@ final class Game {
         case .power:      fx[i].power = d;    banner = "\(name(i)) hits HARDER!"
         case .noJumpOpp:  fx[o].noJump = d;   banner = "\(name(o)) can't JUMP!"
         case .iceOpp:     fx[o].ice = d;      banner = "\(name(o)) is on ICE!"
+        case .doubleJump: fx[i].doubleJump = d; banner = "\(name(i)) can DOUBLE JUMP!"
         }
         bannerTimer = 2.2
         onPowerUp?()
@@ -1705,25 +1733,23 @@ final class GameView: NSView {
 
     // MARK: Title-screen styling
 
-    private func roundedFont(_ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+    /// Rounded system font - used for plain ASCII text only. Strings containing symbols (arrows, middle dots, ...)
+    /// get the ordinary system font instead, because the rounded font crashed CoreText when it needed a fallback glyph.
+    private func roundedFont(_ size: CGFloat, _ weight: NSFont.Weight, ascii: Bool) -> NSFont {
         let base = NSFont.systemFont(ofSize: size, weight: weight)
-        if let d = base.fontDescriptor.withDesign(.rounded), let f = NSFont(descriptor: d, size: size) { return f }
-        return base
+        guard ascii, let d = base.fontDescriptor.withDesign(.rounded), let f = NSFont(descriptor: d, size: size) else { return base }
+        return f
     }
 
     /// Rounded-font text with optional letter spacing and soft shadow.
     private func styled(_ s: String, x: CGFloat, y: CGFloat, size: CGFloat, weight: NSFont.Weight = .bold,
                         color: NSColor = .white, kern: CGFloat = 0, anchor: CGFloat = 0.5,
                         shadow: NSColor? = NSColor.black.withAlphaComponent(0.45)) {
-        let sh = NSShadow()
-        sh.shadowColor = shadow ?? .clear
-        sh.shadowOffset = NSSize(width: 2, height: -2)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: roundedFont(size, weight), .foregroundColor: color, .kern: kern, .shadow: sh
-        ]
-        let str = NSAttributedString(string: s, attributes: attrs)
-        let sz = str.size()
-        str.draw(at: NSPoint(x: x - (sz.width - kern) * anchor, y: y - sz.height / 2))
+        let ascii = s.unicodeScalars.allSatisfy { $0.isASCII }
+        let fontSize = size.isFinite ? max(size, 1) : 12
+        let k = kern.isFinite ? kern : 0
+        drawLabel(s, font: roundedFont(fontSize, weight, ascii: ascii), color: color, kern: k, shadow: shadow,
+                  x: x, y: y, anchor: anchor)
     }
 
     private func roundedPanel(_ ctx: CGContext, _ rect: CGRect, radius: CGFloat = 16, alpha: CGFloat = 0.38,
@@ -1753,7 +1779,8 @@ final class GameView: NSView {
             ("", "P2:  ←  →  ↑"),
             ("Slow motion", "hold Shift - 5 seconds per match  (left = P1, right = P2)"),
             ("Power-ups", "touch a flashing flask for a random boost or curse:"),
-            ("", "bigger · smaller · faster · slower · harder hits · no jump · ice floor"),
+            ("", "bigger · smaller · faster · slower · harder hits"),
+            ("", "no jump · ice floor · double jump (dripping slime)"),
             ("Match", "first to 5 points  ·  one-player: beat all six CPUs"),
             ("Keys", "P pause  ·  M mute  ·  R restart level  ·  Esc title"),
         ]
@@ -1761,25 +1788,44 @@ final class GameView: NSView {
         for (k, v) in rows {
             if !k.isEmpty { styled(k, x: 148, y: y, size: 16, weight: .heavy, color: gold, anchor: 0) }
             styled(v, x: 300, y: y, size: 16, weight: .medium, anchor: 0)
-            y -= 40
+            y -= 36
         }
         styled("press any key to close", x: C.W / 2, y: 92, size: 13, weight: .medium, color: NSColor(white: 0.75, alpha: 1), kern: 1)
+    }
+
+    /// Makes sure a colour has finite components (a bad colour value in a text attribute can crash CoreText).
+    private func cleanColor(_ c: NSColor) -> NSColor {
+        guard let rgb = c.usingColorSpace(.sRGB) else { return .white }
+        let r = rgb.redComponent, g = rgb.greenComponent, b = rgb.blueComponent, a = rgb.alphaComponent
+        guard r.isFinite, g.isFinite, b.isFinite, a.isFinite else { return .white }
+        return NSColor(srgbRed: r, green: g, blue: b, alpha: max(0, min(1, a)))
+    }
+
+    /// Draws a string with a simple drop shadow made by drawing it twice (no NSShadow attribute involved).
+    private func drawLabel(_ s: String, font: NSFont, color: NSColor, kern: CGFloat, shadow: NSColor?,
+                           x: CGFloat, y: CGFloat, anchor: CGFloat) {
+        guard x.isFinite, y.isFinite, !s.isEmpty else { return }
+        let col = cleanColor(color)
+        var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: col]
+        if kern != 0 { attrs[.kern] = kern }
+        let main = NSAttributedString(string: s, attributes: attrs)
+        let sz = main.size()
+        let px = x - (sz.width - kern) * anchor
+        let py = y - sz.height / 2
+        if let sh = shadow {
+            let c = cleanColor(sh)
+            attrs[.foregroundColor] = c.withAlphaComponent(c.alphaComponent * col.alphaComponent)
+            NSAttributedString(string: s, attributes: attrs).draw(at: NSPoint(x: px + 2, y: py - 2))
+        }
+        main.draw(at: NSPoint(x: px, y: py))
     }
 
     /// anchor: 0 = x is left edge, 0.5 = centered, 1 = x is right edge
     private func text(_ s: String, x: CGFloat, y: CGFloat, size: CGFloat,
                       color: NSColor = .white, bold: Bool = true, anchor: CGFloat = 0.5) {
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.55)
-        shadow.shadowOffset = NSSize(width: 2, height: -2)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular),
-            .foregroundColor: color,
-            .shadow: shadow
-        ]
-        let str = NSAttributedString(string: s, attributes: attrs)
-        let sz = str.size()
-        str.draw(at: NSPoint(x: x - sz.width * anchor, y: y - sz.height / 2))
+        let font = NSFont.monospacedSystemFont(ofSize: size.isFinite ? max(size, 1) : 12, weight: bold ? .bold : .regular)
+        drawLabel(s, font: font, color: color, kern: 0, shadow: NSColor.black.withAlphaComponent(0.55),
+                  x: x, y: y, anchor: anchor)
     }
 
     /// Icy floor on one side of the court (the side of whoever the ice flask was used against).
@@ -1935,6 +1981,7 @@ final class GameView: NSView {
             ("POWER", e.power, NSColor(red: 1.00, green: 0.88, blue: 0.25, alpha: 1)),
             ("NO JUMP", e.noJump, NSColor(white: 0.95, alpha: 1)),
             ("ICE", e.ice, NSColor(red: 0.70, green: 0.92, blue: 1.00, alpha: 1)),
+            ("DOUBLE JUMP", e.doubleJump, NSColor(red: 0.62, green: 0.95, blue: 0.40, alpha: 1)),
         ]
         var row = 0
         for (label, remaining, color) in all where remaining > 0 {
@@ -2148,7 +2195,7 @@ final class GameView: NSView {
         }
 
         // Slime splashes from landings
-        for d in game.drops where !isHidden(d.owner) {
+        for d in game.drops where !isHidden(d.owner) && !d.front {
             let alpha = max(0, min(1, d.life / d.maxLife))
             ctx.setFillColor(displayColor(d.owner, now, flash: false).withAlphaComponent(alpha).cgColor)
             ctx.fillEllipse(in: CGRect(x: d.x - d.r, y: d.y - d.r, width: d.r * 2, height: d.r * 2))
@@ -2242,6 +2289,16 @@ final class GameView: NSView {
             ctx.fillEllipse(in: CGRect(x: ex + vx - pr, y: ey + vy - pr, width: pr * 2, height: pr * 2))
 
             ctx.restoreGState()
+        }
+
+        // Dripping slime (double-jump power-up), in front of the slimes
+        for d in game.drops where d.front && !isHidden(d.owner) {
+            let a = max(0, min(1, d.life / d.maxLife))
+            let c = displayColor(d.owner, now, flash: false).blended(withFraction: 0.25, of: .white)
+                ?? displayColor(d.owner, now, flash: false)
+            let stretch = min(5, abs(d.vy) * 0.012)
+            ctx.setFillColor(c.withAlphaComponent(0.9 * min(1, a * 2)).cgColor)
+            ctx.fillEllipse(in: CGRect(x: d.x - d.r, y: d.y - d.r - stretch, width: d.r * 2, height: d.r * 2 + stretch * 2))
         }
 
         // Ball shadow on top of a slime when the ball is above it
@@ -2350,13 +2407,11 @@ final class GameView: NSView {
             } else if game.onePlayer && remaining > 1.5 {
                 let a = max(0, min(1, (game.serveTotal - remaining) / 0.25, (remaining - 1.5) / 0.25))
                 ctx.setFillColor(NSColor.black.withAlphaComponent(0.45 * a).cgColor)
-                ctx.fill(CGRect(x: 0, y: C.H / 2 - 70, width: C.W, height: 150))
+                ctx.fill(CGRect(x: 0, y: C.H / 2 - 52, width: C.W, height: 118))
                 let lv = cfg.level
-                text("LEVEL \(lv)", x: C.W / 2, y: C.H / 2 + 40, size: 54, color: NSColor.white.withAlphaComponent(a))
-                text(LevelInfo.names[lv - 1], x: C.W / 2, y: C.H / 2 - 12, size: 42,
+                text("LEVEL \(lv)", x: C.W / 2, y: C.H / 2 + 28, size: 54, color: NSColor.white.withAlphaComponent(a))
+                text(LevelInfo.names[lv - 1], x: C.W / 2, y: C.H / 2 - 20, size: 42,
                      color: (slimeColor(1).blended(withFraction: 0.45, of: .white) ?? .white).withAlphaComponent(a))
-                text(LevelInfo.taglines[lv - 1], x: C.W / 2, y: C.H / 2 - 48, size: 18,
-                     color: NSColor.white.withAlphaComponent(a), bold: false)
             } else if remaining <= 1.5 {
                 let digit = max(1, Int(ceil(remaining / 0.5)))
                 let phase = (remaining.truncatingRemainder(dividingBy: 0.5)) / 0.5
